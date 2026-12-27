@@ -1,0 +1,91 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Yiggle\Hive\Shop\Infrastructure\Doctrine;
+
+use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\Persistence\ManagerRegistry;
+use Yiggle\Hive\Shop\Domain\FulfilmentState;
+use Yiggle\Hive\Shop\Domain\Model\Fulfilment;
+use Yiggle\Hive\Shop\Domain\Repository\FulfilmentRepositoryInterface;
+
+/**
+ * @extends ServiceEntityRepository<Fulfilment>
+ *
+ * @internal
+ */
+final class DoctrineFulfilmentRepository extends ServiceEntityRepository implements FulfilmentRepositoryInterface
+{
+    public function __construct(ManagerRegistry $registry)
+    {
+        parent::__construct($registry, Fulfilment::class);
+    }
+
+    #[\Override]
+    public function ofOrder(string $orderId): ?Fulfilment
+    {
+        return $this->find($orderId);
+    }
+
+    #[\Override]
+    public function ofSubmission(string $submissionUuid): ?Fulfilment
+    {
+        return $this->findOneBy([
+            'submissionUuid' => $submissionUuid,
+        ]);
+    }
+
+    #[\Override]
+    public function ofSubmissions(array $submissionUuids): array
+    {
+        $fulfilments = [];
+        foreach ($this->findBy([
+            'submissionUuid' => $submissionUuids,
+        ]) as $fulfilment) {
+            $fulfilments[$fulfilment->getSubmissionUuid()] = $fulfilment;
+        }
+
+        return $fulfilments;
+    }
+
+    #[\Override]
+    public function goingOut(int $limit, ?array $orderIds = null): array
+    {
+        $query = $this->createQueryBuilder('f')
+            ->select('f', 'o', 'submission')
+            ->join('f.order', 'o')
+            ->join('o.submission', 'submission')
+            ->where(GoingOut::CONDITION)
+            ->orderBy('o.placedAt')
+            ->addOrderBy('o.id')
+            ->setMaxResults($limit);
+        if ($orderIds !== null) {
+            $query->andWhere('o.id IN (:orders)')->setParameter('orders', $orderIds);
+        }
+        /** @var list<Fulfilment> $fulfilments */
+        $fulfilments = GoingOut::fill($query)->getQuery()->getResult();
+
+        return $fulfilments;
+    }
+
+    #[\Override]
+    public function toReview(\DateTimeImmutable $from, \DateTimeImmutable $until): array
+    {
+        /** @var list<Fulfilment> $fulfilments */
+        $fulfilments = $this->getEntityManager()->createQuery('SELECT fulfilment FROM ' . Fulfilment::class . ' fulfilment WHERE fulfilment.state IN (:done) AND fulfilment.changedAt >= :from AND fulfilment.changedAt < :until AND fulfilment.reviewAskedAt IS NULL ORDER BY fulfilment.changedAt')
+            ->setParameter('done', FulfilmentState::done())
+            ->setParameter('from', $from)
+            ->setParameter('until', $until)
+            ->getResult();
+
+        return $fulfilments;
+    }
+
+    #[\Override]
+    public function save(Fulfilment $fulfilment): void
+    {
+        $this->getEntityManager()->persist($fulfilment);
+        $this->getEntityManager()->flush();
+    }
+}
